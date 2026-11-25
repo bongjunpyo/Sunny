@@ -379,3 +379,30 @@ class DatabaseIntegrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProductionTargetTests(unittest.TestCase):
+    def test_explicit_target_uses_container_tls_and_keeps_secrets_out_of_arguments(self):
+        settings = {key: "synthetic-private-" + key for key in db.SECRET_KEYS}
+        with patch.object(db, "PRODUCTION_TARGET", True), \
+                patch.object(db, "COMPOSE_FILE", Path("/srv/sunny/compose.yml")), \
+                patch.object(db, "ENV_FILE", Path("/srv/sunny/manage.env")), \
+                patch.object(db, "PROJECT", "sunny-production"), patch.object(db, "command") as run:
+            db.tcp_sql(settings, "sunny_auth", "SELECT 1;")
+            args = run.call_args.args[0]
+            self.assertIn("sunny-production", args)
+            self.assertIn("/srv/sunny/compose.yml", args)
+            self.assertIn("PGSSLMODE=verify-full", args[-1])
+            self.assertIn("PGSSLROOTCERT=/certs/ca.crt", args[-1])
+            self.assertIn("-h db", args[-1])
+            self.assertEqual(run.call_args.kwargs["env"]["PGPASSWORD"], settings["SUNNY_PG_AUTH_PASSWORD"])
+            self.assertNotIn(settings["SUNNY_PG_AUTH_PASSWORD"], " ".join(args))
+
+    def test_partial_target_and_lifecycle_actions_are_rejected_before_io(self):
+        for flags in (["--project", "production", "check"],
+                      ["--compose-file", "/srv/compose.yml", "--project", "production",
+                       "--env-file", "/srv/manage.env", "down"]):
+            with self.subTest(flags=flags), patch.object(sys, "argv", ["manage.py", *flags]), \
+                    patch.object(db, "command") as run, self.assertRaises(SystemExit):
+                db.main()
+            run.assert_not_called()
