@@ -24,7 +24,7 @@ frontend/
 | PostgreSQL | 주문 요청 · 인증 세션 | 개발: Docker 로컬 DB · 운영: 미정 | 운영 호스팅 정한 뒤 기록 | — |
 | Cloudflare R2 | 고객 사진(비공개) | 만든 뒤 기록 | 만든 뒤 기록 | 초대 |
 | 메일 발송 | 가입 인증 · 비밀번호 재설정 메일 | 이재원이 선택(#71) | 만든 뒤 기록 | — |
-| Vercel | 배포 · PR 미리보기 | 만든 뒤 기록 | 만든 뒤 기록 | 초대 |
+| jun + Cloudflare 터널 | main 자동 배포 | deploy/jun/README.md | 팀장 관리 | 서버 접근 권한 |
 | 공공데이터포털 | 기상청 생활기상지수 인증키 | — | 만든 뒤 기록 (인코딩/디코딩 중 사용한 키 표기) | — |
 
 **비밀값(키 · 토큰 · 비밀번호)은 여기에 적지 않는다.**
@@ -254,7 +254,7 @@ FROM auth.account;
 #81 기반과 #65 사진 계약은 main에 머지되어 이 브랜치에도 반영했다. 인증 정본의 공동 리뷰 후
 팀장이 #92 머지를 판단한다. 여기서 사진/주문 데이터를 생성하지 않는다.
 세션 수명·비밀번호·요청 제한 수치는 정본 인증 절의 개발 검토값이다. 메모리 요청 제한은 단일 개발
-프로세스용이며 **Vercel 다중 인스턴스 운영 전에 공유 제한 저장소/정책을 확정**해야 한다.
+프로세스용이며 **jun 다중 프로세스 운영 전에 공유 제한 저장소/정책을 확정**해야 한다.
 운영 인증은 기본 비활성이며, 활성화 전에 공동 계약·실제 메일·HTTPS·검증된 DB TLS·공유 제한을 확인한다.
 2026-10-16 `npm audit --omit=dev`에서 기존 main의 Next 16.3.5(critical), sharp 0.35.4(high),
 source-map-js 1.2.1(high) 권고가 확인됐다. Better Auth/pg 신규 직접 의존성의 권고는 없었다.
@@ -262,13 +262,8 @@ source-map-js 1.2.1(high) 권고가 확인됐다. Better Auth/pg 신규 직접 �
 
 ## 배포
 
-| 이벤트 | Vercel |
-|---|---|
-| PR 열림 · 커밋 추가 | 미리보기 URL — PR에 자동으로 붙는다 |
-| main 머지 (봉준표) | 프로덕션 배포 |
-
-프로덕션 환경변수 변경은 **팀장 확인 후** 한다.
-
+main 머지 → jun 자동 빌드·검증·배포는 [jun 배포 절차](../deploy/jun/README.md)를 따른다.
+운영 인증 DB·TLS·Resend·환경변수와 공개 활성화 조건은 [운영 인증 준비](deploy/README.md)를 따른다.
 
 ## 카카오 로그인 — 같은 #90 / PR #92 추가 구현
 
@@ -279,7 +274,7 @@ source-map-js 1.2.1(high) 권고가 확인됐다. Better Auth/pg 신규 직접 �
 개발자 콘솔에서 담당자가 직접 준비할 항목:
 1. 팀 카카오 앱의 카카오 로그인 활성화, REST API 키와 Client Secret 확인.
 2. Redirect URI `http://localhost:3000/api/auth/callback/kakao` 등록. localhost/127.0.0.1 혼용 금지.
-   운영은 고정 HTTPS 도메인 + 동일 경로를 별도로 등록하며 임의 Vercel preview 주소를 신뢰하지 않는다.
+   운영은 고정 HTTPS 도메인 + 동일 경로를 별도로 등록하며 임의 미리보기 주소를 신뢰하지 않는다.
 3. account_email/profile_nickname 동의항목과 이메일 제공 권한 확인. profile_image/전화번호/생일은 요청하지 않는다.
    이메일 제공 조건은 [카카오 설정 안내](https://developers.kakao.com/docs/ko/kakaologin/prerequisite)와
    [Better Auth 카카오](https://better-auth.com/docs/authentication/kakao)를 확인한다.
