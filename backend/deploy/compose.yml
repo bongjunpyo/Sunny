@@ -1,0 +1,47 @@
+# Copy to /home/jp/stdrd-infra/sunny/compose.yml. Paths below are server-owned.
+services:
+  web:
+    image: stdrd/sunny-web:replace-with-main-release-tag
+    container_name: sunny-web
+    restart: unless-stopped
+    env_file:
+      - ./web.env
+    volumes:
+      - ./certs/ca.crt:/sunny-certs/ca.crt:ro
+    networks:
+      - stdrd
+      - database
+  db:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    env_file:
+      - ./db.env
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -eu
+        cp /sunny-init/001-roles.sh /docker-entrypoint-initdb.d/001-roles.sh
+        chmod 0644 /docker-entrypoint-initdb.d/001-roles.sh
+        exec /usr/local/bin/docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/certs/server.crt -c ssl_key_file=/certs/server.key -c hba_file=/sunny-config/pg_hba.conf
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./certs:/certs:ro
+      - ./pg_hba.conf:/sunny-config/pg_hba.conf:ro
+      - ./001-roles.sh:/sunny-init/001-roles.sh:ro
+    networks:
+      - database
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sunny_admin -d sunny"]
+      interval: 5s
+      timeout: 3s
+      retries: 18
+networks:
+  stdrd:
+    external: true
+  database:
+    name: sunny-production-db
+    internal: true
+volumes:
+  pgdata:
+    name: sunny-production-pgdata

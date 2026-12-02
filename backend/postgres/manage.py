@@ -23,6 +23,7 @@ ENV_FILE = ROOT / "backend/.env.local"
 COMPOSE_FILE = ROOT / "backend/docker-compose.yml"
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 PROJECT = "sunny-dev"
+PRODUCTION_TARGET = False
 VOLUME = "sunny-dev_pgdata"
 SECRET_KEYS = (
     "SUNNY_PG_ADMIN_PASSWORD", "SUNNY_PG_APP_PASSWORD", "SUNNY_PG_AUTH_PASSWORD"
@@ -337,6 +338,14 @@ def tcp_sql(settings: dict[str, str], role: str, query: str, *, wrong_password: 
         raise DBError("Unknown runtime role")
     if database not in ("sunny", "postgres", "template1"):
         raise DBError("Unknown development database")
+    if PRODUCTION_TARGET:
+        # A fresh libpq connection inside the DB container verifies its service DNS SAN.
+        script = ('export PGSSLMODE=verify-full PGSSLROOTCERT=/certs/ca.crt PGCONNECT_TIMEOUT=5 LC_ALL=C; '
+                  + f'exec psql -X -qAt -v ON_ERROR_STOP=1 -h db -U {role} -d {database}')
+        env = compose_env(settings)
+        env["PGPASSWORD"] = "intentionally-wrong-test-password" if wrong_password else settings[ROLE_KEYS[role]]
+        return command([*compose_args(), "exec", "-T", "-e", "PGPASSWORD", "db", "sh", "-c", script],
+                       settings=settings, env=env, input_sql=query, allowed_failure=True)
     if not shutil.which("psql"):
         raise DBError("Host TCP check needs psql in PATH; DBeaver can also check TCP")
     env = compose_env(settings)
@@ -498,13 +507,29 @@ def check(settings: dict[str, str]) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compose-file", type=Path)
+    parser.add_argument("--project")
+    parser.add_argument("--env-file", type=Path)
     parser.add_argument("action", choices=("prepare", "up", "migrate", "status", "check", "down"))
     args = parser.parse_args()
+    global COMPOSE_FILE, PROJECT, ENV_FILE, PRODUCTION_TARGET
+    selected = (args.compose_file, args.project, args.env_file)
+    if any(value is not None for value in selected):
+        if not all(value is not None for value in selected):
+            parser.error("Specify --compose-file, --project and --env-file together")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project):
+            parser.error("Invalid compose project name")
+        if args.action not in ("migrate", "status", "check"):
+            parser.error("Explicit targets support migrate, status and check only; manage lifecycle on the server")
+        COMPOSE_FILE = args.compose_file.resolve()
+        ENV_FILE = args.env_file.resolve()
+        PROJECT = args.project
+        PRODUCTION_TARGET = True
     try:
         if args.action == "prepare":
             prepare()
         else:
-            settings = load_settings()
+            settings = load_settings(ENV_FILE)
             if args.action == "down":
                 compose(settings, "down")
                 print("Sunny DB stopped; named volume preserved")
