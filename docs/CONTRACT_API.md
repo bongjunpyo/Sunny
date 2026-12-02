@@ -101,7 +101,7 @@ Next.js 서버 API (frontend/app/api/)            이재원
 
 `sign-in/social`의 인가 URL에는 OAuth state가 포함된다. 서버가 provider와 인가 URL의 origin/path를 확인하며, 세션/OAuth 토큰을 JSON으로 내보내는 endpoint가 아니다. callback GET은 Origin 없이 들어올 수 있으나 native state/쿠키 검증을 생략하지 않는다.
 
-이 목록 외 Better Auth native 경로(비밀번호 재설정·프로필 수정·사용자 삭제·토큰 발급 포함)는 **미구현/비공개이며 404**다. Better Auth 브라우저 client를 직접 붙여 native 응답을 가정하지 않는다. 인증은 상품/CMS의 `NEXT_PUBLIC_API_MODE=mock`과 무관하게 DB 세션을 사용한다.
+현재 공개된 경로는 위 표와 같다. 아래 #112의 비밀번호 재설정 경로는 구현·배포 전에는 404다. 그 밖의 Better Auth native 경로(프로필 수정·사용자 삭제·토큰 발급 포함)는 계속 비공개다. Better Auth 브라우저 client를 직접 붙여 native 응답을 가정하지 않는다. 인증은 상품/CMS의 `NEXT_PUBLIC_API_MODE=mock`과 무관하게 DB 세션을 사용한다.
 
 ### 표시 DTO와 화면 adapter
 
@@ -145,6 +145,21 @@ Next.js 서버 API (frontend/app/api/)            이재원
 - 카카오는 서버 설정이 있을 때만 활성화한다. `account_email/profile_nickname`만 요청하고 프로필 이미지를 수집하지 않는다. 제공자가 검증한 이메일은 인정하며, 미인증 이메일은 서비스 메일 인증 후 카카오로 재로그인한다. 이메일 미제공은 거절하고 임의 이메일을 만들지 않는다. 기존 credential 계정과 이메일이 같아도 자동 연결하지 않는다.
 - 카카오 실패 안내 코드는 `kakao-cancelled`, `kakao-email-required`, `kakao-email-unverified`, `kakao-account-exists`, `kakao-failed`다. 서버가 성공 `/account`와 실패 `/login`을 고정하며 외부 리디렉션·원본 provider 오류를 전달하지 않는다. 카카오 재로그인은 provider 계정으로 같은 회원 UUID를 사용한다.
 
+### 비밀번호 재설정 계약 — #112
+
+이 절은 후속 서버와 화면 구현에 적용한다. 운영 메일은 가입 인증과 같은 Resend 설정을 쓰고, 이메일 가입 인증·카카오 로그인·기존 scrypt 비밀번호 저장 정책을 유지한다.
+
+| 메서드 · 경로 | 입력 | 성공 응답 |
+|---|---|---|
+| `POST /api/auth/request-password-reset` | `{email}` | `200 {"message":"비밀번호 재설정이 가능한 계정이면 안내 메일을 보냈습니다."}` |
+| `POST /api/auth/reset-password` | `{token,newPassword}` | `200 {"success":true}`. 기존 세션을 모두 폐기하고 로그인 화면으로 안내 |
+
+- 두 요청 모두 인증 API의 동일 Origin·JSON·8 KiB 제한을 적용한다. 쿼리 문자열과 표에 없는 입력은 거절한다. `newPassword`에는 가입과 같은 비밀번호 정책을 적용한다.
+- 재설정 요청은 비밀번호 계정, 없는 계정, 카카오 전용 계정, 게스트에 같은 응답을 반환한다. 기존 비밀번호 계정에만 링크를 보내며 카카오 전용 계정에 비밀번호를 새로 붙이지 않는다. 주소별 발송 결과도 응답에 노출하지 않는다. 계정 조회 전 확인한 공통 메일 설정 장애는 모든 요청에 동일한 `503`을 반환할 수 있다.
+- 메일 링크는 같은 Origin의 `/reset-password#token=…`로 고정한다. 화면은 토큰을 메모리로 가져온 뒤 브라우저 주소에서 fragment를 제거하고, 제출 시 JSON 본문으로만 보낸다. 토큰과 링크를 응답·로그·분석 도구에 남기지 않는다.
+- 토큰은 발급 후 1시간 동안 유효하고 한 번만 사용된다. 같은 토큰을 동시에 제출해도 한 요청만 성공해야 한다. 재설정 성공 뒤에는 예전 비밀번호와 기존 세션을 사용할 수 없고, 자동 로그인이나 가입 이메일 인증 상태 변경은 하지 않는다.
+- 잘못된 입력은 `400 INVALID_AUTH_REQUEST`, 비밀번호 정책 위반은 `400 INVALID_RESET_PASSWORD`, 위조·만료·사용한 토큰은 동일한 `400 INVALID_TOKEN`을 반환한다. 요청 제한은 `429 AUTH_RATE_LIMITED`와 `Retry-After`, 공통 메일 설정 장애는 `503 AUTH_EMAIL_UNAVAILABLE`을 사용한다. 에러 JSON은 아래 공통 형식을 따른다.
+
 ### 실패 응답
 
 JSON 실패의 모양은 다음과 같다. 메일/DB/provider 원본 예외·주소·링크·자격증명을 포함하지 않는다. 이메일 인증·카카오 callback의 실패는 위 고정 화면으로 리디렉션한다.
@@ -177,7 +192,8 @@ JSON 실패의 모양은 다음과 같다. 메일/DB/provider 원본 예외·주
 | 요청 제한 | 메모리 저장소, 공통 60초/30회 | 공유 저장소·IP/프록시 신뢰 경계 |
 | 개별 요청 제한 | 로그인 60초/10회; 게스트·가입·카카오 시작 각각 60초/5회; 재발송 60초/3회 | 계정 보조 제한·게스트 남용·메일 한도 합의 |
 | 서비스 자체 동의 이력 | 미구현; UI 약관 확인만, 선택 마케팅 동의 비활성 | 문구/버전/증빙 저장 공동 계약 |
-| 비밀번호 재설정·프로필 변경 | 미구현/공개 endpoint 없음 | 후속 이슈·계약 |
+| 비밀번호 재설정 | 미구현/공개 endpoint 없음 | #112 서버·화면 연결 및 운영 메일 검증 |
+| 프로필 변경 | 미구현/공개 endpoint 없음 | 후속 이슈·계약 |
 
 개발 수치는 운영 합의값이 아니다. 메모리 제한은 재시작·다중 인스턴스 간 한도를 보장하지 않는다. `AUTH_ENABLED` 기본 false를 유지하며 공동 계약 검토·공유 제한·검증한 프록시/HTTPS/PostgreSQL TLS·메일 준비 전 운영 활성화하지 않는다. 모의 메일/카카오 및 실제 로컬 PostgreSQL 검증은 외부 실서비스·Vercel 운영 검증과 구분한다. 적용된 migration·기존 인증 데이터·비밀번호·인증 secret 변경은 이 계약 정리 범위에 포함하지 않는다.
 
