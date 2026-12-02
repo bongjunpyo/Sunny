@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { verificationURL, authNotice, kakaoErrorNotice } from "../lib/auth-flow.ts";
+import { verificationURL, authNotice, kakaoErrorNotice, resetTokenFromHash } from "../lib/auth-flow.ts";
 const base="http://localhost:3000/api/auth/verify-email";
 const token="synthetic.signed.token";
 test("normal and once-encoded HTML query keep the same token and callback",()=>{
@@ -28,4 +28,14 @@ test("auth feedback uses fixed text; upstream descriptions and arbitrary query v
   assert.equal(kakaoErrorNotice("access_denied"),"kakao-cancelled");
   assert.equal(kakaoErrorNotice("account_not_linked"),"kakao-account-exists");
   assert.equal(kakaoErrorNotice("internal_secret"),"kakao-failed");
+});
+test("reset token comes only from a single #token fragment of the expected shape",()=>{
+  const token="AbCdEfGhIjKlMnOpQrStUvWx";
+  assert.equal(resetTokenFromHash(`#token=${token}`),token);
+  assert.equal(resetTokenFromHash(`token=${token}`),token);
+  for(const hash of ["","#",`#token=${token}&token=${token}`,`#token=${token}&callbackURL=/account`,"#token=short",
+    "#token=has.dots.inside",`#other=${token}`,"#token=",`#token=${"a".repeat(129)}`,`#token=${token}#${token}`]) {
+    assert.equal(resetTokenFromHash(hash),null,hash);
+  }
+  assert.ok(authNotice("password-reset")?.includes("새 비밀번호"));
 });

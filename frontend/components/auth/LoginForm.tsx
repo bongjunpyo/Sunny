@@ -96,7 +96,7 @@ export function LoginForm({ initialNotice = null, authStatus, kakaoReady = false
       <p className={styles.links}>
         <Link href="/signup">회원가입</Link>
         <span aria-hidden="true">·</span>
-        <span>비밀번호 재설정 (서버 연결 후)</span>
+        <Link href="/forgot-password">비밀번호 재설정</Link>
       </p>
     </form>
   );
