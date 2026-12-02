@@ -37,7 +37,7 @@ frontend/
 | `SANITY_PROJECT_ID` | X | `lib/server/` | Sanity 프로젝트 |
 | `SANITY_DATASET` | X | `lib/server/` | Sanity 데이터셋 |
 | `SANITY_API_READ_TOKEN` | X | `lib/server/` | 비공개·초안 콘텐츠 읽기 |
-| `KMA_SERVICE_KEY` | X | `lib/server/` | 기상청 생활기상지수 |
+| `KMA_SERVICE_KEY` | X | `lib/server/` | 기상청 API 키. 하늘상태는 단기예보 조회서비스 활용신청 필요 |
 | `SUNNY_PG_PORT` | X | 개발 DB 도구 / Compose | 로컬 DB 포트, 기본 5434 |
 | `SUNNY_PG_ADMIN_PASSWORD` | X | 개발 DB 도구 / Compose | 로컬 관리 역할 초기화·인증 |
 | `SUNNY_PG_APP_PASSWORD` | X | 개발 DB 도구 / Compose | 로컬 업무 역할 초기화·인증 |
@@ -67,6 +67,14 @@ frontend/
 
 Next.js 인증·DB 연결·메일·R2 이름은 위 표를 따른다. 앱 런타임에 관리 연결 문자열을 사용하지 않는다.
 실제 앱 값은 `frontend/.env.local`과 승인된 배포 환경에만 둔다.
+
+## 하늘상태 API — #80
+
+공공데이터포털의 [기상청 단기예보 조회서비스](https://www.data.go.kr/data/15084084/openapi.do)에 별도로 활용신청한다. 승인 뒤 일반 인증키 **Decoding** 값을 개발용 `frontend/.env.local`의 `KMA_SERVICE_KEY`에 등록한다. 서버가 요청 파라미터를 만들 때 한 번 인코딩한다. jun에서 사용하려면 서버의 `web.env`에 같은 이름으로 설정하고 배포 절차에 따라 웹에 반영한다.
+
+서버는 `getUltraSrtFcst`에서 같은 예보 시각의 `SKY`와 `PTY`를 읽는다. 한국 시각 기준 최신 `:30` 발표분에 아직 자료가 없으면 한 시간 전 발표분으로 한 번 더 조회한다. 마지막 정상 응답은 프로세스에서 30분간 재사용한다. 조회 실패 시에는 마지막 정상값과 수신 시각을 돌려주고, 서버가 재시작돼 정상값이 없으면 `unknown`으로 응답한다. 실패 뒤에는 1분 후 재확인한다.
+
+로컬 Next.js 실행 후 `curl -s http://localhost:3000/api/sky`로 응답을 확인한다. 키를 빈 값으로 둔 별도 서버 프로세스에서 시작하면 `unknown`과 `stale: true`를 확인할 수 있다. 응답의 정본은 [하늘상태 계약](../docs/CONTRACT_API.md#하늘상태-계약--80)이다.
 
 ## 개발 PostgreSQL — #79
 
