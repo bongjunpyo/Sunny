@@ -34,6 +34,7 @@ export const authNotices: Record<string, string> = {
   "kakao-email-unverified": "이메일 인증을 완료한 뒤 카카오로 다시 로그인해 주세요.",
   "kakao-account-exists": "같은 이메일의 계정이 있습니다. 기존에 가입한 방법으로 로그인해 주세요. 계정은 자동 연결하지 않습니다.",
   "kakao-failed": "카카오 로그인을 완료하지 못했습니다. 처음부터 다시 시도해 주세요.",
+  "password-reset": "비밀번호를 바꿨습니다. 새 비밀번호로 로그인해 주세요. 다른 기기의 로그인은 모두 해제됐습니다.",
 };
 export function authNotice(code: unknown): string | null {
   return typeof code === "string" && Object.hasOwn(authNotices, code) ? authNotices[code] : null;
@@ -44,4 +45,14 @@ export function kakaoErrorNotice(code: string | null): string {
   if (code === "email_not_verified") return "kakao-email-unverified";
   if (["account_not_linked", "unable_to_link_account", "account_already_linked_to_different_user"].includes(code ?? "")) return "kakao-account-exists";
   return "kakao-failed";
+}
+
+/** 메일 링크 `/reset-password#token=…`의 fragment에서 토큰만 꺼낸다. 다른 키·중복·형식 오류는 null. 토큰은 로그·주소창에 남기지 않는다. */
+export function resetTokenFromHash(hash: string): string | null {
+  if (typeof hash !== "string" || hash.length > 1024) return null;
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const keys = [...params.keys()];
+  if (keys.length !== 1 || keys[0] !== "token") return null;
+  const token = params.get("token");
+  return token && /^[A-Za-z0-9_-]{16,128}$/.test(token) ? token : null;
 }

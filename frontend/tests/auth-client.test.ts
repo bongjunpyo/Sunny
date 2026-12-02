@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { getMember, signIn, signInWithKakao, signUp, signOut, resendVerification, AuthError } from "../lib/auth.ts";
+import { getMember, signIn, signInWithKakao, signUp, signOut, resendVerification, requestPasswordReset, resetPassword, AuthError } from "../lib/auth.ts";
 
 test("signup posts password to real auth API even with product mock mode and returns verification pending", async t => {
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -67,4 +67,26 @@ test("Kakao client posts only provider and rejects unexpected redirect destinati
   });
   assert.equal(await signInWithKakao(),target);
   target="https://evil.invalid/authorize"; await assert.rejects(signInWithKakao(),AuthError);
+});
+
+test("password reset adapter sends email and token only in JSON bodies and never turns failures into success", async t => {
+  const seen: { url: string; body: unknown }[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
+    seen.push({ url, body: JSON.parse(init.body as string) });
+    assert.equal(init.method, "POST"); assert.equal(init.credentials, "same-origin"); assert.equal(init.cache, "no-store");
+    return Response.json(url.endsWith("reset-password") ? { success: true } : { message: "server fixed text" });
+  });
+  await requestPasswordReset(" synthetic@example.invalid ");
+  await resetPassword("SyntheticTokenSyntheticT", "Synthetic123!");
+  assert.deepEqual(seen, [
+    { url: "/api/auth/request-password-reset", body: { email: "synthetic@example.invalid" } },
+    { url: "/api/auth/reset-password", body: { token: "SyntheticTokenSyntheticT", newPassword: "Synthetic123!" } },
+  ]);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: { code: "INVALID_TOKEN", message: "private upstream detail" } }, { status: 400 }));
+  await assert.rejects(resetPassword("SyntheticTokenSyntheticT", "Synthetic123!"),
+    (error: unknown) => error instanceof AuthError && error.code === "INVALID_TOKEN" && !error.message.includes("private"));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: { code: "AUTH_ENDPOINT_NOT_AVAILABLE", message: "x" } }, { status: 404 }));
+  await assert.rejects(requestPasswordReset("synthetic@example.invalid"), /아직 열리지 않았습니다/);
+  t.mock.method(globalThis, "fetch", async () => Response.json({ success: false }));
+  await assert.rejects(resetPassword("SyntheticTokenSyntheticT", "Synthetic123!"), AuthError);
 });

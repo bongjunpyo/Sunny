@@ -18,6 +18,10 @@ const messages: Record<string, string> = {
   AUTH_EMAIL_UNAVAILABLE: "인증 메일을 보낼 수 없습니다. 잠시 후 다시 시도해 주세요.",
   AUTH_SERVICE_UNAVAILABLE: "인증 서비스에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
   ORIGIN_NOT_ALLOWED: "현재 사이트 주소에서는 인증할 수 없습니다. 안내받은 주소로 접속해 주세요.",
+  AUTH_ENDPOINT_NOT_AVAILABLE: "이 기능은 아직 열리지 않았습니다. 잠시 후 다시 시도해 주세요.",
+  INVALID_AUTH_REQUEST: "요청 형식을 확인하지 못했습니다. 화면을 새로 고친 뒤 다시 시도해 주세요.",
+  INVALID_TOKEN: "재설정 링크가 유효하지 않거나 만료됐습니다. 새 링크를 받아 주세요.",
+  INVALID_RESET_PASSWORD: "비밀번호는 8자 이상, 영문과 숫자를 함께 넣어 주세요.",
 };
 async function request(path: string, body?: Record<string, unknown>) {
   const response = await fetch(`/api/auth/${path}`, {
@@ -63,6 +67,15 @@ export async function resendVerification(email: string): Promise<void> {
 }
 export async function signOut(): Promise<void> {
   await request("sign-out", {}); changed();
+}
+/** 계정 존재 여부와 무관하게 서버가 같은 응답을 주므로 결과를 구분하지 않는다. (계약 #112) */
+export async function requestPasswordReset(email: string): Promise<void> {
+  await request("request-password-reset", { email: email.trim() });
+}
+/** 토큰은 JSON 본문으로만 보낸다. 성공하면 서버가 기존 세션을 모두 폐기한다. */
+export async function resetPassword(token: string, newPassword: string): Promise<void> {
+  const result = await request("reset-password", { token, newPassword });
+  if (result?.success !== true) throw new AuthError("INVALID_AUTH_RESPONSE", "비밀번호 변경 결과를 확인하지 못했습니다. 다시 시도해 주세요.");
 }
 
 /** Only redirect to the server-approved Kakao authorization endpoint. */
