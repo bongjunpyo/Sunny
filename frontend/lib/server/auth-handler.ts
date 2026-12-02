@@ -7,11 +7,13 @@ const methods: Record<string, string> = {
   "sign-in/email": "POST", "sign-in/anonymous": "POST", "get-session": "GET", "sign-out": "POST",
   "sign-in/social": "POST", "callback/kakao": "GET",
   "sign-up/email": "POST", "send-verification-email": "POST", "verify-email": "GET",
+  "request-password-reset": "POST", "reset-password": "POST",
 };
 const fields: Record<string, string[]> = {
   "sign-in/email": ["email", "password", "rememberMe"], "sign-in/anonymous": [], "sign-out": [],
   "sign-in/social": ["provider"],
   "sign-up/email": ["name", "email", "password"], "send-verification-email": ["email"],
+  "request-password-reset": ["email"], "reset-password": ["token", "newPassword"],
 };
 const headers = () => new Headers({ "Cache-Control": "no-store", "Content-Type": "application/json; charset=utf-8", "Referrer-Policy": "no-referrer" });
 export function authError(status: number, code: string, message: string) {
@@ -39,7 +41,9 @@ async function readBody(request: Request): Promise<Record<string, unknown>> {
   return data as Record<string, unknown>;
 }
 
-export async function handleAuth(request: Request, auth: SunnyAuth, config: { baseURL: string; emailReady: boolean; localMail?: boolean; kakaoReady?: boolean }) {
+export async function handleAuth(request: Request, auth: SunnyAuth, config: {
+  baseURL: string; emailReady: boolean; resetMailReady?: boolean; localMail?: boolean; kakaoReady?: boolean;
+}) {
   const url = new URL(request.url); const origin = new URL(config.baseURL).origin;
   const path = url.pathname.replace(/^\/api\/auth\//, "");
   if (!Object.hasOwn(methods, path)) return authError(404, "AUTH_ENDPOINT_NOT_AVAILABLE", "지원하지 않는 인증 요청입니다.");
@@ -50,6 +54,9 @@ export async function handleAuth(request: Request, auth: SunnyAuth, config: { ba
   }
   if (request.method === "POST" && request.headers.get("origin") !== origin) {
     return authError(403, "ORIGIN_NOT_ALLOWED", "허용되지 않은 요청 출처입니다.");
+  }
+  if ((path === "request-password-reset" || path === "reset-password") && url.search) {
+    return authError(400, "INVALID_AUTH_REQUEST", "인증 요청 형식을 확인해 주세요.");
   }
   if (["sign-up/email", "send-verification-email"].includes(path) && !config.emailReady) {
     return authError(503, "AUTH_EMAIL_UNAVAILABLE", "인증 메일 설정을 준비하고 있습니다.");
@@ -80,6 +87,18 @@ export async function handleAuth(request: Request, auth: SunnyAuth, config: { ba
       }
       if (typeof body.email === "string") body.email = body.email.trim();
       if (typeof body.name === "string") body.name = body.name.trim();
+      if (path === "request-password-reset") {
+        if (typeof body.email !== "string" || validateEmail(body.email)) throw new Error("Invalid email");
+        if (!config.resetMailReady) return authError(503, "AUTH_EMAIL_UNAVAILABLE", "인증 메일 설정을 준비하고 있습니다.");
+      }
+      if (path === "reset-password") {
+        if (typeof body.token !== "string" || !body.token.trim() || typeof body.newPassword !== "string") {
+          throw new Error("Invalid password reset request");
+        }
+        if (body.newPassword.length > 128 || validatePassword(body.newPassword)) {
+          return authError(400, "INVALID_RESET_PASSWORD", "가입과 같은 규칙으로 새 비밀번호를 입력해 주세요.");
+        }
+      }
       nativeRequest = new Request(request.url, { method: "POST", headers: request.headers, body: JSON.stringify(body) });
     } catch { return authError(400, "INVALID_AUTH_REQUEST", "인증 요청 형식을 확인해 주세요."); }
   }
@@ -134,6 +153,12 @@ export async function handleAuth(request: Request, auth: SunnyAuth, config: { ba
   // Set-Cookie of a valid session response (sliding renewal) unchanged.
   if (path === "get-session" && (!response.ok || data === null)) outHeaders.delete("Set-Cookie");
   if (!response.ok) {
+    if (response.status === 400 && path === "request-password-reset") {
+      return authError(400, "INVALID_AUTH_REQUEST", "인증 요청 형식을 확인해 주세요.");
+    }
+    if (response.status === 400 && path === "reset-password") {
+      return authError(400, "INVALID_TOKEN", "재설정 링크가 유효하지 않습니다. 새 링크를 받아 주세요.");
+    }
     const code = data?.code;
     const limited = response.status === 429;
     const safeCode = limited ? "AUTH_RATE_LIMITED" : ["EMAIL_NOT_VERIFIED", "INVALID_EMAIL_OR_PASSWORD", "PASSWORD_TOO_SHORT", "PASSWORD_TOO_LONG", "INVALID_EMAIL", "INVALID_TOKEN", "TOKEN_EXPIRED"].includes(code) ? code : "AUTH_REQUEST_FAILED";
@@ -161,6 +186,7 @@ export async function handleAuth(request: Request, auth: SunnyAuth, config: { ba
   } else if (path === "sign-up/email") result = { verificationPending: true, message: "메일함에서 인증을 마쳐 주세요.",
     ...(config.localMail ? { verificationDelivery: "local" } : {}) };
   else if (path === "send-verification-email") result = { message: "인증이 필요한 경우 메일을 보냈습니다." };
+  else if (path === "request-password-reset") result = { message: "비밀번호 재설정이 가능한 계정이면 안내 메일을 보냈습니다." };
   else result = { success: true };
   return Response.json(result, { status: response.status, headers: outHeaders });
 }

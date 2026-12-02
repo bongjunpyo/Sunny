@@ -12,6 +12,9 @@ const { Pool } = require("pg");
 const baseURL = "http://localhost:4300";
 const ids = new Set<string>();
 const mail: {email:string; url:string}[] = [];
+const resetMail: typeof mail = [];
+const queuedResetMail: Array<() => Promise<void>> = [];
+let failResetDelivery = false;
 const prefix = `auth-it-${randomUUID()}`;
 const password = "Synthetic-Auth-Test-Only-92!";
 const parseEnv = (text: string) => Object.fromEntries(text.split(/\r?\n/).filter(l => l.includes("=") && !l.startsWith("#"))
@@ -31,21 +34,34 @@ before(async () => {
   assert.equal(identity.rows[0].db, "sunny"); assert.equal(identity.rows[0].role, "sunny_admin");
   pool = createRuntimePool(url("sunny_auth", "SUNNY_PG_AUTH_PASSWORD"), "sunny_auth");
   app = createRuntimePool(url("sunny_app", "SUNNY_PG_APP_PASSWORD"), "sunny_app");
-  auth = createAuth(pool, { baseURL, secret:randomBytes(48).toString("base64url"), mailer:async m => { mail.push(m); } });
+  auth = createAuth(pool, {
+    baseURL, secret:randomBytes(48).toString("base64url"), mailer:async m => { mail.push(m); },
+    resetMailer: async m => {
+      if (failResetDelivery) throw new Error("synthetic private provider error");
+      resetMail.push(m);
+    },
+    deferResetMail: deliver => { queuedResetMail.push(deliver); },
+  });
 });
 after(async () => {
-  if (admin && ids.size) await admin.query('DELETE FROM auth."user" WHERE id = ANY($1::uuid[])', [[...ids]]);
+  if (admin && ids.size) {
+    await admin.query("DELETE FROM auth.verification WHERE identifier LIKE 'reset-password:%' AND value = ANY($1::text[])", [[...ids]]);
+    await admin.query('DELETE FROM auth."user" WHERE id = ANY($1::uuid[])', [[...ids]]);
+  }
   if (admin) await admin.query('DELETE FROM auth.verification WHERE identifier LIKE $1', [`%${prefix}%`]);
   await Promise.all([pool?.end(),app?.end(),admin?.end()]);
 });
 function jar(response:Response) { return response.headers.getSetCookie().map(c => c.split(";",1)[0]).join("; "); }
-async function call(path:string, body?:unknown, cookie?:string, options:{origin?:string; method?:string; emailReady?:boolean; ip?:string}={}) {
+async function call(path:string, body?:unknown, cookie?:string, options:{
+  origin?:string; method?:string; emailReady?:boolean; resetMailReady?:boolean; ip?:string;
+}={}) {
   const h = new Headers({ origin:options.origin ?? baseURL, "content-type":"application/json",
     "x-forwarded-for":options.ip ?? `192.0.2.${++requestNumber}` });
   if (cookie) h.set("cookie",cookie);
   const method=options.method ?? (body === undefined ? "GET":"POST");
   return handleAuth(new Request(`${baseURL}/api/auth/${path}`, { method, headers:h,
-    ...(body === undefined ? {} : {body:JSON.stringify(body)}) }), auth, {baseURL,emailReady:options.emailReady ?? true});
+    ...(body === undefined ? {} : {body:JSON.stringify(body)}) }), auth,
+  {baseURL,emailReady:options.emailReady ?? true,resetMailReady:options.resetMailReady ?? true});
 }
 function assertPrivate(value:unknown) {
   const text=JSON.stringify(value);
@@ -246,4 +262,128 @@ test("encoded HTML-preview query verifies the original signed token and strips i
   original.searchParams.set("token",parts.join("."));
   const denied=await handleAuth(new Request(original),auth,{baseURL,emailReady:true});
   assert.equal(denied.headers.get("location"),`${baseURL}/login?auth=verification-invalid`);
+});
+
+const resetRequestMessage = { message: "비밀번호 재설정이 가능한 계정이면 안내 메일을 보냈습니다." };
+
+test("a reset link expires in an hour, changes the scrypt password once, and revokes all previous sessions", async () => {
+  const member = await signup("reset-race");
+  await verify(member.email);
+  const signIn = (value: string) => call("sign-in/email", { email: member.email, password: value });
+  const previous = await Promise.all([signIn(password), signIn(password)]);
+  assert.deepEqual(previous.map(response => response.status), [200, 200]);
+  assert.notEqual(jar(previous[0]), jar(previous[1]));
+
+  const issuedAt = Date.now();
+  const requested = await call("request-password-reset", { email: member.email });
+  assert.equal(requested.status, 200);
+  assert.deepEqual(await requested.json(), resetRequestMessage);
+  assert.equal(requested.headers.get("cache-control"), "no-store");
+  assert.equal(requested.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(resetMail.some(message => message.email === member.email), false);
+  await queuedResetMail.shift()!();
+  const link = new URL(resetMail.find(message => message.email === member.email)!.url);
+  assert.equal(link.origin, baseURL);
+  assert.equal(link.pathname, "/reset-password");
+  assert.equal(link.search, "");
+  const token = new URLSearchParams(link.hash.slice(1)).get("token");
+  assert.ok(token);
+  const verification = await admin.query('SELECT "expiresAt" FROM auth.verification WHERE identifier=$1', [`reset-password:${token}`]);
+  const expiry = verification.rows[0].expiresAt.getTime();
+  assert.ok(expiry >= issuedAt + 3600_000 && expiry <= Date.now() + 3600_000);
+
+  const newPasswords = ["New-Synthetic-Password8!", "Other-Synthetic-Password9!"];
+  const submit = (newPassword: string) => call("reset-password", { token, newPassword });
+  const responses = await Promise.all(newPasswords.map(submit));
+  assert.deepEqual(responses.map(response => response.status).sort(), [200, 400]);
+  const winner = responses.findIndex(response => response.ok);
+  assert.deepEqual(await responses[winner].json(), { success: true });
+  assert.equal(responses[winner].headers.getSetCookie().length, 0);
+  assert.equal((await responses[1 - winner].json()).error.code, "INVALID_TOKEN");
+  assert.equal((await (await submit(newPasswords[winner])).json()).error.code, "INVALID_TOKEN");
+  for (const old of previous) {
+    const lookup = await call("get-session", undefined, jar(old));
+    assert.equal(await lookup.json(), null);
+  }
+  assert.equal((await signIn(password)).status, 401);
+  assert.equal((await signIn(newPasswords[1 - winner])).status, 401);
+  assert.equal((await signIn(newPasswords[winner])).status, 200);
+  const saved = await admin.query('SELECT u."emailVerified", a.password FROM auth."user" u JOIN auth.account a ON a."userId"=u.id WHERE u.id=$1', [member.id]);
+  assert.equal(saved.rows[0].emailVerified, true);
+  assert.ok(/^[\da-f]{32}:[\da-f]{128}$/i.test(saved.rows[0].password), "expected Better Auth's existing scrypt format");
+});
+
+test("reset requests hide account eligibility and recipient-level mail failures", async () => {
+  const member = await signup("reset-privacy");
+  const socialId = randomUUID();
+  ids.add(socialId);
+  const socialEmail = `${prefix}-reset-social@example.invalid`;
+  await admin.query('INSERT INTO auth."user" (id,name,email,"emailVerified") VALUES ($1,$2,$3,true)', [socialId, "KakaoOnly", socialEmail]);
+  await admin.query('INSERT INTO auth.account ("accountId","providerId","userId","updatedAt") VALUES ($1,\'kakao\',$2,now())', [socialId, socialId]);
+  const guestResponse = await call("sign-in/anonymous", {});
+  assert.equal(guestResponse.status, 200);
+  const guestId = (await guestResponse.json()).user.id;
+  ids.add(guestId);
+  const guest = await admin.query('SELECT email FROM auth."user" WHERE id=$1', [guestId]);
+  const addresses = [member.email, socialEmail, `${prefix}-reset-missing@example.invalid`, guest.rows[0].email];
+  for (const email of addresses) {
+    const response = await call("request-password-reset", { email });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), resetRequestMessage);
+    assert.equal(response.headers.getSetCookie().length, 0);
+  }
+  assert.equal(queuedResetMail.length, 1);
+  failResetDelivery = true;
+  try { await assert.doesNotReject(queuedResetMail.shift()!); }
+  finally { failResetDelivery = false; }
+  assert.equal(resetMail.some(message => addresses.includes(message.email)), false);
+  const socialToken = randomUUID();
+  await admin.query('INSERT INTO auth.verification (identifier,value,"expiresAt") VALUES ($1,$2,now() + interval \'1 hour\')', [`reset-password:${socialToken}`,socialId]);
+  const denied = await call("reset-password", { token: socialToken, newPassword: "New-Synthetic-Password8!" });
+  assert.equal(denied.status, 400);
+  assert.equal((await denied.json()).error.code, "INVALID_TOKEN");
+  const accounts = await admin.query('SELECT "providerId" FROM auth.account WHERE "userId"=$1', [socialId]);
+  assert.deepEqual(accounts.rows, [{ providerId: "kakao" }]);
+  for (const email of addresses) {
+    const unavailable = await call("request-password-reset", { email }, undefined, { resetMailReady: false });
+    assert.equal(unavailable.status, 503);
+    assert.equal((await unavailable.json()).error.code, "AUTH_EMAIL_UNAVAILABLE");
+  }
+});
+
+test("reset endpoints reject expired links, alternate origins, extra fields, and excessive requests", async () => {
+  const member = await signup("reset-expired");
+  const token = randomUUID();
+  await admin.query('INSERT INTO auth.verification (identifier,value,"expiresAt") VALUES ($1,$2,now() - interval \'1 second\')', [`reset-password:${token}`,member.id]);
+  const newPassword = "New-Synthetic-Password8!";
+  for (const invalidToken of [token, randomUUID()]) {
+    const response = await call("reset-password", { token: invalidToken, newPassword });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, "INVALID_TOKEN");
+  }
+  for (const [route, body, code] of [
+    ["reset-password", { token, newPassword: "lettersOnly" }, "INVALID_RESET_PASSWORD"],
+    ["reset-password", { token, newPassword: "A1".repeat(65) }, "INVALID_RESET_PASSWORD"],
+    ["reset-password", { token }, "INVALID_AUTH_REQUEST"],
+    ["reset-password?token=other", { token, newPassword }, "INVALID_AUTH_REQUEST"],
+    ["request-password-reset", { email: member.email, redirectTo: "/account" }, "INVALID_AUTH_REQUEST"],
+    ["request-password-reset", { email: "not-an-email" }, "INVALID_AUTH_REQUEST"],
+  ] as const) {
+    const response = await call(route, body);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, code);
+  }
+  const foreign = await call("request-password-reset", { email: member.email }, undefined, { origin: "https://other.example" });
+  assert.equal(foreign.status, 403);
+  assert.equal((await foreign.json()).error.code, "ORIGIN_NOT_ALLOWED");
+  const nativeCallback = await call(`reset-password/${token}`);
+  assert.equal(nativeCallback.status, 404);
+
+  const ip = "198.51.100.111";
+  const ask = () => call("request-password-reset", { email: `${prefix}-limited@example.invalid` }, undefined, { ip });
+  for (let attempt = 0; attempt < 3; attempt++) assert.equal((await ask()).status, 200);
+  const limited = await ask();
+  assert.equal(limited.status, 429);
+  assert.equal((await limited.json()).error.code, "AUTH_RATE_LIMITED");
+  assert.match(limited.headers.get("retry-after") ?? "", /^\d+$/);
 });
