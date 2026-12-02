@@ -2,7 +2,7 @@ import "server-only";
 import { kakaoOptions } from "@/lib/server/auth-kakao";
 import { getAuth } from "@/lib/server/auth";
 import { handleAuth, authError } from "@/lib/server/auth-handler";
-import { verificationEmailConfigured } from "@/lib/server/auth-email";
+import { resetEmailConfigured, verificationEmailConfigured } from "@/lib/server/auth-email";
 import { localVerificationMailEnabled } from "@/lib/server/auth-local-mail";
 
 export const runtime = "nodejs";
@@ -12,6 +12,7 @@ async function dispatch(request: Request) {
   try {
     return await handleAuth(request, await getAuth(), {
       baseURL: process.env.BETTER_AUTH_URL!, emailReady: verificationEmailConfigured(),
+      resetMailReady: resetEmailConfigured(),
       localMail: localVerificationMailEnabled(), kakaoReady: Boolean(kakaoOptions()),
     });
   } catch (error) {
