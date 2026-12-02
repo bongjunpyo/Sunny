@@ -15,7 +15,7 @@ Next.js 서버 API (frontend/app/api/)            이재원
    ├──▶ Sanity CMS        공개 콘텐츠: 컬렉션 · 제품 · 제작 기록 · 이미지
    ├──▶ PostgreSQL        비공개 데이터: 주문 요청 · 인증 세션 (접근 정책 적용)
    ├──▶ Cloudflare R2     비공개 파일: 고객 사진 (서버가 짧은 수명 서명 URL 발급)
-   └──▶ 기상청 API         자외선지수
+   └──▶ 기상청 API         생활기상지수(자외선) · 단기예보(하늘상태·강수형태)
 ```
 
 **브라우저는 Sanity·DB·기상청을 직접 부르지 않는다.** (고객 사진만 서버가 발급한 서명 URL로 R2에 직접 올리고 읽는다) 전부 서버 API를 거친다. 키가 브라우저로 새지 않게 하는 구조다.
@@ -41,6 +41,7 @@ Next.js 서버 API (frontend/app/api/)            이재원
 4. **공개 콘텐츠의 정본은 Sanity, 주문의 정본은 PostgreSQL.** 같은 데이터를 두 곳에 두지 않는다
 5. **자외선지수를 못 받아오면 오류를 숨기지 않는다** — 마지막으로 받은 값과 갱신 시각, 안내 문구를 함께 준다
 6. **고객 사진은 서버 검사를 통과하기 전까지 주문에 연결하지 않는다.** 브라우저 검사와 파일명·확장자·요청 MIME은 신뢰하지 않는다
+7. **하늘상태를 다시 가져오지 못하면 오래된 값임을 알린다.** 마지막 정상값과 수신 시각, 안내 문구를 함께 반환한다. 정상값이 없으면 알 수 없는 상태를 반환한다.
 
 ## 채워야 할 것
 
@@ -62,6 +63,7 @@ Next.js 서버 API (frontend/app/api/)            이재원
 | `GET /api/products/[slug]` | 제품 상세 | Sanity |
 | `GET /api/archive` | 제작 기록 목록 | Sanity |
 | `GET /api/uv` | 현재 자외선지수 | 기상청 |
+| `GET /api/sky` | 서울 한 지점의 초단기 하늘상태·강수형태 | 기상청 단기예보 조회서비스 |
 | `GET /api/uploads/photo-rules` | 브라우저 1차 검사에 쓸 사진 규칙 | 서버 설정 |
 | `POST /api/uploads/presign` | 비공개 pending 객체의 짧은 수명 PUT URL 발급 | PostgreSQL 메타데이터 · Cloudflare R2 객체 |
 | `POST /api/uploads/[assetId]/complete` | 업로드 완료 알림 · 실제 바이트 검사 · verified 확정 | PostgreSQL 메타데이터 · Cloudflare R2 객체 |
@@ -69,6 +71,61 @@ Next.js 서버 API (frontend/app/api/)            이재원
 | `POST /api/orders` | 시연 주문 요청 원자 저장 | PostgreSQL |
 | `GET /api/orders` | 본인 시연 주문 목록 | PostgreSQL |
 | `GET /api/orders/[orderId]` | 본인 시연 주문 상세 | PostgreSQL |
+
+## 하늘상태 계약 — #80
+
+`GET /api/sky`는 지역 파라미터 없이 서버에서 기상청 `getUltraSrtFcst`를 호출한다. 서울 대표 지점은 청운효자동 격자 `nx=60`, `ny=127`로 제안한다. 하늘상태와 강수형태만 반환하며 로고의 밝기 계산은 화면에서 맡는다.
+
+- 서버는 응답을 30분 주기로 재검증한다. 한국 시각으로 조회 가능한 최신 발표를 사용하고, 새 발표분이 아직 조회되지 않으면 직전 발표분을 확인한다. 발표 시각과 실제 조회 가능 시각의 차이는 서버 구현 전에 실호출로 확인한다.
+- 같은 예보 날짜·시각의 `SKY`와 `PTY`를 짝지어 현재 시각과 가장 가까운 예보를 사용한다. 차이가 같으면 더 늦은 예보를 선택한다.
+- `SKY`는 `1 → clear`, `3 → partly`, `4 → overcast`다. `PTY`는 `0 → none`, `1·5 → rain`, `2·6 → rain_snow`, `3·7 → snow`다. 그 밖의 값은 해당 필드를 `unknown`으로 반환한다.
+- `forecastFor`는 예보 대상 시각, `issuedAt`은 기상청 발표 시각, `fetchedAt`은 서버가 받은 시각이다. 모두 한국 시각 `+09:00` ISO 문자열을 사용한다.
+- 정상 조회는 HTTP 200, `stale: false`, `message: null`이다. 기상청 요청 실패 또는 사용할 예보가 없을 때도 HTTP 200을 반환한다. 마지막 정상값이 있으면 기존 값과 시각을 그대로 두고 `stale: true`, 수신 시각을 포함한 안내 문구를 반환한다. 처음부터 정상값이 없으면 두 상태는 `unknown`, 세 시각은 `null`로 두고 안내 문구를 반환한다. 하늘상태를 알 수 없으면 화면은 태양 고도만으로 표시한다.
+
+정상 응답 예시. [화면용 mock](../frontend/lib/mock/sky.json)과 필드와 값이 같다.
+
+```json
+{
+  "region": "서울",
+  "sky": "clear",
+  "precipitation": "none",
+  "forecastFor": "2026-10-14T15:00:00+09:00",
+  "issuedAt": "2026-10-14T14:30:00+09:00",
+  "fetchedAt": "2026-10-14T14:47:12+09:00",
+  "stale": false,
+  "message": null
+}
+```
+
+직전 정상값을 반환할 때의 응답.
+
+```json
+{
+  "region": "서울",
+  "sky": "clear",
+  "precipitation": "none",
+  "forecastFor": "2026-10-14T15:00:00+09:00",
+  "issuedAt": "2026-10-14T14:30:00+09:00",
+  "fetchedAt": "2026-10-14T14:47:12+09:00",
+  "stale": true,
+  "message": "기상청 하늘상태를 받아오지 못해 14:47 기준으로 보여줍니다."
+}
+```
+
+정상값이 한 번도 없을 때의 응답.
+
+```json
+{
+  "region": "서울",
+  "sky": "unknown",
+  "precipitation": "unknown",
+  "forecastFor": null,
+  "issuedAt": null,
+  "fetchedAt": null,
+  "stale": true,
+  "message": "하늘상태를 아직 받아오지 못했습니다."
+}
+```
 
 ## 인증 계약 — PR #92
 
@@ -585,6 +642,8 @@ complete/read-url의 소유권·접근 검사는 상태 검사보다 먼저 적�
 시연은 AUTH_ENABLED와 ORDER_DEMO_ENABLED를 명시한 개발 loopback만 허용한다. production/원격 주소는 강제 차단하며 공개 서비스 활성화·실제 DB 적용/배포는 별도 검토다. 사진 API/공유 남용 제한·운영 카탈로그/정책·실제3D 검증은 기존 후속 조건을 유지한다. 목걸이/장바구니/버튼 사용자 확정이 운영 동의 정책의 확정을 의미하지 않는다.
 
 ## 변경 이력
+
+- 2026-12-02: #80 하늘상태 API 계약 제안 — 서울 대표 격자, 30분 재검증, 실패 시 마지막 값 또는 알 수 없는 상태 반환
 
 - 2026-11-04: 팀장 리뷰 반영 — 인증/주문 절 병합, 설문 제외, 팔찌 mixed·목걸이 단색 구분, 미적용 주문 migration을 0004 하나로 통합
 

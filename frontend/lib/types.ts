@@ -41,6 +41,18 @@ export interface SolarImage {
   status: "available" | "cached" | "unavailable";
 }
 
+/** 서울 대표 격자의 초단기예보. 시각은 한국 표준시(+09:00) ISO 문자열이다. */
+export interface SkyReport {
+  region: "서울";
+  sky: "clear" | "partly" | "overcast" | "unknown";
+  precipitation: "none" | "rain" | "rain_snow" | "snow" | "unknown";
+  forecastFor: string | null;
+  issuedAt: string | null;
+  fetchedAt: string | null;
+  stale: boolean;
+  message: string | null;
+}
+
 /** 로그인한 회원 — 화면이 보여주는 최소한만 담는다 (민감정보 최소 반환) */
 export interface Member {
   email: string;
