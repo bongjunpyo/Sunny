@@ -1,7 +1,12 @@
-# 검증용 임시 컨테이너. 서버의 compose.yml(환경변수·env_file·네트워크)을 그대로 쓰고
+# 검증용 임시 컨테이너. 서버의 compose.yml(환경변수·env_file·네트워크·CA 마운트)을 그대로 쓰고
 # 이름과 이미지만 바꾼다. 터널은 sunny-web만 가리키므로 공개 사이트에는 영향이 없다.
+# db 서비스는 검증 프로젝트에서 절대 만들지 않는다 — 운영 볼륨(sunny-production-pgdata)을 두 PostgreSQL이
+# 같이 열면 데이터가 깨진다. 검증 web은 운영 db(공유 내부망)에 그대로 붙는다.
 services:
   web:
     container_name: sunny-web-review
     image: ${SUNNY_REVIEW_IMAGE:?SUNNY_REVIEW_IMAGE}
     restart: "no"
+    depends_on: !reset []
+  db:
+    profiles: [never-in-review]

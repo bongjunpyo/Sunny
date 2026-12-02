@@ -18,8 +18,9 @@ need_image() { [ -n "$image" ] || { echo "image tag required" >&2; exit 2; }; }
 compose() { docker compose -f "$base/compose.yml" "$@"; }
 review_compose() { docker compose -p sunny-review -f "$base/compose.yml" -f "$here/review.override.yml" "$@"; }
 # override 파일이 SUNNY_REVIEW_IMAGE를 요구하므로 내릴 때도 값을 준다. 실패하면 컨테이너를 직접 지운다.
+# down 은 이름 고정 공유 망(sunny-production-db)까지 지우려 들므로 컨테이너만 제거한다.
 review_down() {
-  SUNNY_REVIEW_IMAGE=${image:-none} review_compose down --remove-orphans >/dev/null 2>&1 || true
+  SUNNY_REVIEW_IMAGE=${image:-none} review_compose rm -sf web >/dev/null 2>&1 || true
   docker rm -f "$review" >/dev/null 2>&1 || true
 }
 ready() {
