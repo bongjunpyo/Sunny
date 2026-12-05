@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { apiMode, getProduct, getProducts, getStories, getStory } from "../lib/api.ts";
+import { apiMode, getProduct, getProducts, getSky, getStories, getStory } from "../lib/api.ts";
 import { COLOR_HEX } from "../lib/colors.ts";
 import { PHOTOCHROMIC_COLORS } from "../lib/types.ts";
 
@@ -69,5 +69,31 @@ test("없는 기록은 null 이다", async () => {
 test("반응색 다섯 가지 모두 색값이 있다", () => {
   for (const color of PHOTOCHROMIC_COLORS) {
     assert.match(COLOR_HEX[color], /^#[0-9a-f]{6}$/i);
+  }
+});
+
+test("getSky — mock 모드여도 /api/sky를 부르고 계약 모양만 받는다", async () => {
+  process.env.NEXT_PUBLIC_API_MODE = "mock";
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  const body = { region: "서울", sky: "overcast", precipitation: "rain", forecastFor: "2026-12-05T21:00:00+09:00",
+    issuedAt: "2026-12-05T20:30:00+09:00", fetchedAt: "2026-12-05T21:29:05+09:00", stale: false, message: null };
+  try {
+    globalThis.fetch = (async (url: string) => { calls.push(String(url)); return Response.json(body); }) as typeof fetch;
+    assert.deepEqual(await getSky(), body);
+    assert.deepEqual(calls, ["/api/sky"]);
+
+    globalThis.fetch = (async () => Response.json({ ...body, sky: "sunny" })) as typeof fetch;
+    assert.equal(await getSky(), null, "계약에 없는 값");
+    globalThis.fetch = (async () => Response.json({ ...body, stale: "no" })) as typeof fetch;
+    assert.equal(await getSky(), null, "stale 형식 오류");
+    globalThis.fetch = (async () => new Response("bad gateway", { status: 502 })) as typeof fetch;
+    assert.equal(await getSky(), null, "HTTP 오류");
+    globalThis.fetch = (async () => new Response("<html>", { status: 200 })) as typeof fetch;
+    assert.equal(await getSky(), null, "JSON 아님");
+    globalThis.fetch = (async () => { throw new TypeError("offline"); }) as typeof fetch;
+    assert.equal(await getSky(), null, "네트워크 오류도 던지지 않는다");
+  } finally {
+    globalThis.fetch = original;
   }
 });

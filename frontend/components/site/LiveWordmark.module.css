@@ -1,0 +1,15 @@
+/* 번짐 세기 --sun-glow · 따뜻함 --sun-warm · 희뿌연 정도 --sun-mist(모두 0~1)는 LiveWordmark가 1분마다 넣는다. 글자 색은 바꾸지 않는다. */
+.live {
+  --glow-sun: color-mix(in oklab, var(--glow-low) calc(var(--sun-warm, 1) * 100%), var(--glow-high));
+  --glow-tone: color-mix(in oklab, var(--glow-mist) calc(var(--sun-mist, 0) * 100%), var(--glow-sun));
+  --glow-paint: color-mix(in oklab, var(--glow-tone) calc(var(--sun-glow, 0) * 100%), transparent);
+  text-shadow:
+    0 0 calc(var(--sun-glow, 0) * var(--glow-near)) var(--glow-paint),
+    0 0 calc(var(--sun-glow, 0) * var(--glow-mid)) var(--glow-paint),
+    0 0 calc(var(--sun-glow, 0) * var(--glow-far)) var(--glow-paint);
+  transition: text-shadow var(--glow-fade) var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live { transition: none; }
+}
